@@ -1,0 +1,203 @@
+import Carbon.HIToolbox
+import CoreGraphics
+import Foundation
+
+private let keyboardCallback: CGEventTapCallBack = { proxy, type, event, context in
+    guard let context else { return Unmanaged.passUnretained(event) }
+    let keyboard = Unmanaged<KeyboardEventTap>.fromOpaque(context).takeUnretainedValue()
+    return keyboard.handle(proxy: proxy, type: type, event: event)
+}
+
+final class KeyboardEventTap {
+    private static let syntheticTag: Int64 = 0x1337
+    private static let shortcutModifiers: CGEventFlags = [.maskCommand, .maskControl, .maskAlternate]
+    private static let resetKeyCodes: Set<Int64> = [
+        Int64(kVK_Space), Int64(kVK_Return), Int64(kVK_ANSI_KeypadEnter),
+        Int64(kVK_Tab), Int64(kVK_Escape), Int64(kVK_Delete), Int64(kVK_ForwardDelete),
+        Int64(kVK_LeftArrow), Int64(kVK_RightArrow), Int64(kVK_UpArrow), Int64(kVK_DownArrow),
+        Int64(kVK_Home), Int64(kVK_End), Int64(kVK_PageUp), Int64(kVK_PageDown),
+    ]
+
+    private let eventSource = CGEventSource(stateID: .privateState)
+    private var tap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+    private var engine = ReplacementEngine()
+    private var swallowedKeys: Set<Int64> = []
+    private var pendingUndo: String?
+    private var bypassNextWord = false
+
+    var enabledGroups: Set<RuleGroup> {
+        get { engine.enabledGroups }
+        set {
+            engine.enabledGroups = newValue
+            pendingUndo = nil
+        }
+    }
+
+    var isRunning: Bool {
+        guard let tap else { return false }
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
+
+    @discardableResult
+    func start() -> Bool {
+        if isRunning { return true }
+        stop()
+        guard eventSource != nil else { return false }
+
+        let eventTypes: [CGEventType] = [
+            .keyDown, .keyUp,
+            .leftMouseDown, .rightMouseDown, .otherMouseDown,
+        ]
+        let mask = eventTypes.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: keyboardCallback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) else { return false }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return false
+        }
+
+        self.tap = tap
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return isRunning
+    }
+
+    func stop() {
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+            self.runLoopSource = nil
+        }
+        if let tap {
+            CFMachPortInvalidate(tap)
+            self.tap = nil
+        }
+        resetBuffer()
+        swallowedKeys.removeAll()
+    }
+
+    func resetBuffer() {
+        engine.reset()
+        pendingUndo = nil
+        bypassNextWord = false
+    }
+
+    func beginBypassNextWord() {
+        resetBuffer()
+        bypassNextWord = true
+    }
+
+    fileprivate func handle(
+        proxy: CGEventTapProxy, type: CGEventType, event: CGEvent
+    ) -> Unmanaged<CGEvent>? {
+        let original = Unmanaged.passUnretained(event)
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            resetBuffer()
+            swallowedKeys.removeAll()
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return original
+        }
+        if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticTag {
+            return original
+        }
+
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            resetBuffer()
+            return original
+        case .keyDown, .keyUp:
+            break
+        default:
+            return original
+        }
+
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .keyUp {
+            return swallowedKeys.remove(keyCode) == nil ? original : nil
+        }
+
+        let shortcut = event.flags.intersection(Self.shortcutModifiers)
+        // A forwarded auto-repeat will need its corresponding physical key-up.
+        swallowedKeys.remove(keyCode)
+        if keyCode == Int64(kVK_Delete), shortcut.isEmpty,
+           let originalText = pendingUndo {
+            pendingUndo = nil
+            engine.reset()
+            if postText(originalText, through: proxy) {
+                swallowedKeys.insert(keyCode)
+                return nil
+            }
+        }
+        pendingUndo = nil
+        guard shortcut.isEmpty, !Self.resetKeyCodes.contains(keyCode),
+              let character = typedCharacter(in: event) else {
+            resetBuffer()
+            return original
+        }
+        if bypassNextWord {
+            let isWordCharacter = character.isLetter || character.isNumber ||
+                character == "'" || character == "’" || character == "`"
+            if !isWordCharacter {
+                bypassNextWord = false
+            }
+            engine.reset()
+            return original
+        }
+        guard let replacement = engine.process(character) else { return original }
+        guard postText(String(replacement.character), through: proxy)
+        else { return original }
+        pendingUndo = replacement.original
+        swallowedKeys.insert(keyCode)
+        return nil
+    }
+
+    private func typedCharacter(in event: CGEvent) -> Character? {
+        var units = [UniChar](repeating: 0, count: 8)
+        var length = 0
+        units.withUnsafeMutableBufferPointer { buffer in
+            event.keyboardGetUnicodeString(
+                maxStringLength: buffer.count,
+                actualStringLength: &length,
+                unicodeString: buffer.baseAddress
+            )
+        }
+        guard length > 0, length < units.count else { return nil }
+        let text = String(decoding: units.prefix(length), as: UTF16.self)
+        guard text.count == 1, let character = text.first,
+              !character.isWhitespace, !character.isNewline else { return nil }
+        return character
+    }
+
+    private func postText(_ text: String, through proxy: CGEventTapProxy) -> Bool {
+        guard let eraseDown = makeKey(CGKeyCode(kVK_Delete), down: true),
+              let eraseUp = makeKey(CGKeyCode(kVK_Delete), down: false),
+              let insertDown = makeKey(0, down: true),
+              let insertUp = makeKey(0, down: false) else { return false }
+
+        let units = Array(text.utf16)
+        units.withUnsafeBufferPointer { buffer in
+            insertDown.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+            insertUp.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress)
+        }
+        for event in [eraseDown, eraseUp, insertDown, insertUp] {
+            event.tapPostEvent(proxy)
+        }
+        return true
+    }
+
+    private func makeKey(_ code: CGKeyCode, down: Bool) -> CGEvent? {
+        guard let eventSource,
+              let event = CGEvent(keyboardEventSource: eventSource, virtualKey: code, keyDown: down)
+        else { return nil }
+        event.flags = []
+        event.setIntegerValueField(.eventSourceUserData, value: Self.syntheticTag)
+        return event
+    }
+}
