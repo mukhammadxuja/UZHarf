@@ -36,6 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
     private let activePreference = "conversionActive"
     private var permissionTimer: Timer?
+    private var tapHealthTimer: Timer?
+    private var lastKnownTrusted = false
+    private var trustReadyAt = Date.distantPast
     private var isActive = true
     private var hotkey: EventHotKeyRef?
     private var selectionHotkey: EventHotKeyRef?
@@ -70,6 +73,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: NSWorkspace.didWakeNotification, object: nil
         )
 
+        let healthTimer = Timer(timeInterval: 3, target: self,
+                                selector: #selector(checkTapHealth), userInfo: nil, repeats: true)
+        healthTimer.tolerance = 0.5
+        tapHealthTimer = healthTimer
+        RunLoop.main.add(healthTimer, forMode: .common)
+
         refreshAccessibility()
         if !AXIsProcessTrusted() {
             showAccessibilityAlert()
@@ -78,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         permissionTimer?.invalidate()
+        tapHealthTimer?.invalidate()
         if let hotkey { UnregisterEventHotKey(hotkey) }
         if let selectionHotkey { UnregisterEventHotKey(selectionHotkey) }
         if let bypassHotkey { UnregisterEventHotKey(bypassHotkey) }
@@ -154,20 +164,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshAccessibility() {
         let trusted = AXIsProcessTrusted()
+        if trusted && !lastKnownTrusted {
+            trustReadyAt = Date().addingTimeInterval(2)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.refreshAccessibility()
+            }
+        }
+        lastKnownTrusted = trusted
         let frontmostBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         let activeGroups = settings.groups(for: frontmostBundle)
         keyboard.enabledGroups = activeGroups
         let allowedApp = frontmostBundle != Bundle.main.bundleIdentifier &&
             !activeGroups.isEmpty
-        if trusted && isActive && allowedApp {
+        if trusted && Date() >= trustReadyAt && isActive && allowedApp {
             keyboard.start()
         } else {
             keyboard.stop()
         }
         accessibilityItem.title = trusted
-            ? (isActive && allowedApp && !keyboard.isRunning
-                ? "Accessibility: Granted, keyboard tap unavailable"
-                : "Accessibility: Granted")
+            ? (Date() < trustReadyAt
+                ? "Accessibility: Granted, starting…"
+                : (isActive && allowedApp && !keyboard.isRunning
+                    ? "Accessibility: Granted, keyboard tap unavailable"
+                    : "Accessibility: Granted"))
             : "Accessibility: Permission required…"
         if trusted {
             permissionTimer?.invalidate()
@@ -202,6 +221,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func checkPermission() {
+        refreshAccessibility()
+    }
+
+    @objc private func checkTapHealth() {
         refreshAccessibility()
     }
 

@@ -25,10 +25,14 @@ final class KeyboardEventTap {
     private var swallowedKeys: Set<Int64> = []
     private var pendingUndo: String?
     private var bypassNextWord = false
+    private var retryAfter = Date.distantPast
+    private var consecutiveDisables = 0
+    private var startedAt: Date?
 
     var enabledGroups: Set<RuleGroup> {
         get { engine.enabledGroups }
         set {
+            guard engine.enabledGroups != newValue else { return }
             engine.enabledGroups = newValue
             pendingUndo = nil
         }
@@ -42,6 +46,7 @@ final class KeyboardEventTap {
     @discardableResult
     func start() -> Bool {
         if isRunning { return true }
+        guard Date() >= retryAfter else { return false }
         stop()
         guard eventSource != nil else { return false }
 
@@ -57,7 +62,10 @@ final class KeyboardEventTap {
             eventsOfInterest: mask,
             callback: keyboardCallback,
             userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else { return false }
+        ) else {
+            retryAfter = Date().addingTimeInterval(5)
+            return false
+        }
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             CFMachPortInvalidate(tap)
             return false
@@ -67,10 +75,17 @@ final class KeyboardEventTap {
         runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        return isRunning
+        startedAt = Date()
+        if isRunning { return true }
+        stop()
+        retryAfter = Date().addingTimeInterval(5)
+        return false
     }
 
     func stop() {
+        if let tap, CFMachPortIsValid(tap) {
+            CGEvent.tapEnable(tap: tap, enable: false)
+        }
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
             self.runLoopSource = nil
@@ -79,6 +94,7 @@ final class KeyboardEventTap {
             CFMachPortInvalidate(tap)
             self.tap = nil
         }
+        startedAt = nil
         resetBuffer()
         swallowedKeys.removeAll()
     }
@@ -101,7 +117,17 @@ final class KeyboardEventTap {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             resetBuffer()
             swallowedKeys.removeAll()
-            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            if let startedAt, Date().timeIntervalSince(startedAt) > 30 {
+                consecutiveDisables = 0
+            }
+            consecutiveDisables = min(consecutiveDisables + 1, 5)
+            let delay = min(60.0, Double(1 << consecutiveDisables))
+            retryAfter = Date().addingTimeInterval(
+                type == .tapDisabledByUserInput ? max(10, delay) : delay
+            )
+            // Tear down after this callback returns so the event pipeline is never
+            // re-enabled repeatedly while macOS is changing its permission state.
+            DispatchQueue.main.async { [weak self] in self?.stop() }
             return original
         }
         if event.getIntegerValueField(.eventSourceUserData) == Self.syntheticTag {
