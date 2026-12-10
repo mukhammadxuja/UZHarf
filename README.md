@@ -12,6 +12,15 @@
 
 ## O‘rnatish
 
+### Tayyor ilova (v1.0.0)
+
+1. [Releases](https://github.com/mukhammadxuja/UZHarf/releases/latest) sahifasidan `UZHarf-v1.0.0-macOS-universal.zip` faylini yuklab oling va oching.
+2. `UzbekAutoConverter.app` faylini **Applications** papkasiga ko‘chiring va shu yerdan oching. Ilova menu bar’da paydo bo‘ladi.
+3. Bu build Apple Developer ID bilan imzolanmagan va notarizatsiya qilinmagan. macOS uni bloklasa, bir marta ochishga urinib ko‘ring, keyin **System Settings → Privacy & Security → Open Anyway** orqali tasdiqlang. Ilovani faqat ushbu repo release sahifasidan olganingizga ishonch hosil qiling.
+4. **System Settings → Privacy & Security → Accessibility** bo‘limida ilovaga ruxsat bering; kerak bo‘lsa, ilovani qayta ishga tushiring.
+
+ZIP faylining SHA-256 qiymati release yozuvida beriladi. Apple Silicon va Intel Mac’lar uchun bitta universal fayl ishlatiladi.
+
 ### Xcode orqali
 
 1. Reponi yuklab oling: `git clone https://github.com/mukhammadxuja/UZHarf.git`. Git ishlatmasangiz, GitHub’dagi **Code → Download ZIP** orqali yuklab, ZIP faylni oching.
