@@ -6,21 +6,64 @@ import Carbon.HIToolbox
 final class SelectionConverter {
     private var isWorking = false
 
-    func convertSelectedText(groups: Set<RuleGroup>) {
+    func convertSelectedText(
+        groups: Set<RuleGroup>,
+        direction: ConversionDirection = .toNew,
+        smartBypass: Bool = true,
+        exceptions: Set<String> = Set(ReplacementEngine.defaultExceptions)
+    ) {
         guard !isWorking, !groups.isEmpty,
               let targetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               targetPID != ProcessInfo.processInfo.processIdentifier else { return }
 
-        if convertThroughAccessibility(groups: groups) { return }
-        convertThroughClipboard(groups: groups, targetPID: targetPID)
+        if convertThroughAccessibility(
+            groups: groups,
+            direction: direction,
+            smartBypass: smartBypass,
+            exceptions: exceptions
+        ) { return }
+        convertThroughClipboard(
+            groups: groups,
+            direction: direction,
+            smartBypass: smartBypass,
+            exceptions: exceptions,
+            targetPID: targetPID
+        )
     }
 
-    private func convertThroughAccessibility(groups: Set<RuleGroup>) -> Bool {
+    func convertClipboardInPlace(
+        groups: Set<RuleGroup>,
+        direction: ConversionDirection = .toNew,
+        smartBypass: Bool = true,
+        exceptions: Set<String> = Set(ReplacementEngine.defaultExceptions)
+    ) {
+        guard !groups.isEmpty else { return }
+        let pasteboard = NSPasteboard.general
+        guard let current = pasteboard.string(forType: .string), !current.isEmpty else { return }
+        let converted = TextConverter.convert(
+            current,
+            groups: groups,
+            direction: direction,
+            smartBypass: smartBypass,
+            exceptions: exceptions
+        )
+        guard converted != current else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(converted, forType: .string)
+    }
+
+    private func convertThroughAccessibility(
+        groups: Set<RuleGroup>,
+        direction: ConversionDirection,
+        smartBypass: Bool,
+        exceptions: Set<String>
+    ) -> Bool {
         let system = AXUIElementCreateSystemWide()
         var focusedValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
             system, kAXFocusedUIElementAttribute as CFString, &focusedValue
-        ) == .success, let focusedValue else { return false }
+        ) == .success, let focusedValue,
+              CFGetTypeID(focusedValue) == AXUIElementGetTypeID() else { return false }
         let focused = focusedValue as! AXUIElement
         var selectedValue: CFTypeRef?
         guard AXUIElementCopyAttributeValue(
@@ -28,7 +71,13 @@ final class SelectionConverter {
         ) == .success, let selected = selectedValue as? String, !selected.isEmpty else {
             return false
         }
-        let converted = TextConverter.convert(selected, groups: groups)
+        let converted = TextConverter.convert(
+            selected,
+            groups: groups,
+            direction: direction,
+            smartBypass: smartBypass,
+            exceptions: exceptions
+        )
         guard converted != selected else { return true }
         var settable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(
@@ -39,7 +88,13 @@ final class SelectionConverter {
         ) == .success
     }
 
-    private func convertThroughClipboard(groups: Set<RuleGroup>, targetPID: pid_t) {
+    private func convertThroughClipboard(
+        groups: Set<RuleGroup>,
+        direction: ConversionDirection,
+        smartBypass: Bool,
+        exceptions: Set<String>,
+        targetPID: pid_t
+    ) {
         let pasteboard = NSPasteboard.general
         let original = pasteboard.pasteboardItems?.map { item in
             item.types.compactMap { type -> (NSPasteboard.PasteboardType, Data)? in
@@ -65,7 +120,13 @@ final class SelectionConverter {
                 self.isWorking = false
                 return
             }
-            let converted = TextConverter.convert(selected, groups: groups)
+            let converted = TextConverter.convert(
+                selected,
+                groups: groups,
+                direction: direction,
+                smartBypass: smartBypass,
+                exceptions: exceptions
+            )
             if converted == selected {
                 self.restore(original, to: pasteboard)
                 self.isWorking = false

@@ -18,6 +18,7 @@ private let hotkeyCallback: EventHandlerUPP = { _, event, context in
         case 1: app?.toggleActive()
         case 2: app?.convertSelection()
         case 3: app?.skipNextWord()
+        case 4: app?.convertSelectionReverse()
         default: break
         }
     }
@@ -29,10 +30,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let keyboard = KeyboardEventTap()
     private let selectionConverter = SelectionConverter()
     private let settings = SettingsModel()
+    private let updateChecker = UpdateChecker()
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let toggleItem = NSMenuItem()
+    private let pauseAppItem = NSMenuItem()
+    private let directionItem = NSMenuItem()
+    private let convertItem = NSMenuItem()
+    private let reverseConvertItem = NSMenuItem()
+    private let bypassItem = NSMenuItem()
+    private let settingsItem = NSMenuItem()
     private let loginItem = NSMenuItem()
     private let accessibilityItem = NSMenuItem()
+    private let updateItem = NSMenuItem()
+    private let quitItem = NSMenuItem()
     private let defaults = UserDefaults.standard
     private let activePreference = "conversionActive"
     private var permissionTimer: Timer?
@@ -42,6 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isActive = true
     private var hotkey: EventHotKeyRef?
     private var selectionHotkey: EventHotKeyRef?
+    private var reverseSelectionHotkey: EventHotKeyRef?
     private var bypassHotkey: EventHotKeyRef?
     private var registeredShortcut: Shortcut?
     private var hotkeyHandler: EventHandlerRef?
@@ -55,7 +66,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.register(defaults: [activePreference: true])
         isActive = defaults.bool(forKey: activePreference)
         settings.onChange = { [weak self] in self?.refreshAccessibility() }
-        keyboard.enabledGroups = settings.enabledGroups
+        keyboard.onPasteDetected = { [weak self] in
+            guard let self, self.settings.autoConvertPaste else { return }
+            let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+            self.selectionConverter.convertClipboardInPlace(
+                groups: self.settings.groups(for: bundleID),
+                direction: self.settings.direction,
+                smartBypass: self.settings.smartBypass,
+                exceptions: Set(self.settings.exceptions)
+            )
+        }
+        syncKeyboardSettings()
         configureMenu()
         installHotkeyHandler()
         registerActionHotkeys()
@@ -90,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tapHealthTimer?.invalidate()
         if let hotkey { UnregisterEventHotKey(hotkey) }
         if let selectionHotkey { UnregisterEventHotKey(selectionHotkey) }
+        if let reverseSelectionHotkey { UnregisterEventHotKey(reverseSelectionHotkey) }
         if let bypassHotkey { UnregisterEventHotKey(bypassHotkey) }
         if let hotkeyHandler { RemoveEventHandler(hotkeyHandler) }
         keyboard.stop()
@@ -99,6 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         refreshAccessibility()
         refreshLoginItem()
+        refreshMenuTitles()
     }
 
     private func configureMenu() {
@@ -108,25 +131,86 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         toggleItem.target = self
         toggleItem.action = #selector(toggleActive)
+        pauseAppItem.target = self
+        pauseAppItem.action = #selector(toggleCurrentApp)
+        directionItem.target = self
+        directionItem.action = #selector(toggleDirection)
+        convertItem.target = self
+        convertItem.action = #selector(convertSelection)
+        reverseConvertItem.target = self
+        reverseConvertItem.action = #selector(convertSelectionReverse)
+        bypassItem.target = self
+        bypassItem.action = #selector(skipNextWord)
+        settingsItem.target = self
+        settingsItem.action = #selector(openSettings)
+        settingsItem.keyEquivalent = ","
         loginItem.target = self
         loginItem.action = #selector(toggleLaunchAtLogin)
         accessibilityItem.target = self
         accessibilityItem.action = #selector(openAccessibilitySettings)
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        settingsItem.target = self
-        let convertItem = NSMenuItem(title: "Convert Selection (⌃⌥Y)", action: #selector(convertSelection), keyEquivalent: "")
-        convertItem.target = self
-        let bypassItem = NSMenuItem(title: "Skip Next Word (⌃⌥B)", action: #selector(skipNextWord), keyEquivalent: "")
-        bypassItem.target = self
+        updateItem.target = self
+        updateItem.action = #selector(checkUpdates)
+        quitItem.target = NSApp
+        quitItem.action = #selector(NSApplication.terminate(_:))
+        quitItem.keyEquivalent = "q"
 
-        let quit = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        quit.target = NSApp
-        for item in [toggleItem, convertItem, bypassItem, settingsItem, .separator(),
-                     loginItem, accessibilityItem, .separator(), quit] {
+        for item in [
+            toggleItem, pauseAppItem, directionItem, .separator(),
+            convertItem, reverseConvertItem, bypassItem, .separator(),
+            settingsItem, loginItem, accessibilityItem, updateItem, .separator(),
+            quitItem,
+        ] {
             menu.addItem(item)
         }
         statusItem.menu = menu
         refreshLoginItem()
+        refreshMenuTitles()
+    }
+
+    private func refreshMenuTitles() {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let bundleID = frontApp?.bundleIdentifier
+        let isSelf = bundleID == Bundle.main.bundleIdentifier
+        let appName = frontApp?.localizedName ?? settings.tr("joriy ilova", "this app")
+
+        if isSelf || bundleID == nil {
+            pauseAppItem.isEnabled = false
+            pauseAppItem.title = settings.tr("Bu ilovada o‘chirish", "Pause for this app")
+        } else {
+            pauseAppItem.isEnabled = true
+            let paused = settings.isAppPaused(bundleID)
+            pauseAppItem.title = paused
+                ? settings.tr("\(appName)’da yoqish", "Resume for \(appName)")
+                : settings.tr("\(appName)’da o‘chirish", "Pause for \(appName)")
+        }
+
+        directionItem.title = settings.direction == .toNew
+            ? settings.tr("Rejim: Yangi (ö, ğ, ş, ç) → Eski", "Mode: New (ö, ğ, ş, ç) → Old")
+            : settings.tr("Rejim: Eski (o', g', sh, ch) → Yangi", "Mode: Old (o', g', sh, ch) → New")
+
+        convertItem.title = settings.tr("Belgilangan matnni o‘girish (⌃⌥Y)", "Convert Selection (⌃⌥Y)")
+        reverseConvertItem.title = settings.tr("Teskari o‘girish (⌃⌥⇧Y)", "Reverse Convert (⌃⌥⇧Y)")
+        bypassItem.title = settings.tr("Keyingi so‘zni o‘tkazish (⌃⌥B)", "Skip Next Word (⌃⌥B)")
+        settingsItem.title = settings.tr("Sozlamalar…", "Settings…")
+        quitItem.title = settings.tr("Chiqish", "Quit")
+
+        switch updateChecker.status {
+        case .updateAvailable(let version, _):
+            updateItem.title = settings.tr("Yangilanish mavjud: v\(version)", "Update Available: v\(version)")
+        case .checking:
+            updateItem.title = settings.tr("Yangilanish tekshirilmoqda…", "Checking for Updates…")
+        default:
+            updateItem.title = settings.tr("Yangilanishni tekshirish", "Check for Updates")
+        }
+    }
+
+    private func syncKeyboardSettings() {
+        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        keyboard.enabledGroups = settings.groups(for: bundleID)
+        keyboard.direction = settings.direction
+        keyboard.smartBypass = settings.smartBypass
+        keyboard.exceptions = Set(settings.exceptions)
+        keyboard.autoConvertPaste = settings.autoConvertPaste
     }
 
     @objc private func activeApplicationChanged(_ notification: Notification) {
@@ -139,6 +223,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         saveActivePreference()
     }
 
+    @objc private func toggleCurrentApp() {
+        guard let frontApp = NSWorkspace.shared.frontmostApplication,
+              let bundleID = frontApp.bundleIdentifier,
+              bundleID != Bundle.main.bundleIdentifier else { return }
+        let name = frontApp.localizedName ?? bundleID
+        settings.toggleApp(bundleID: bundleID, name: name)
+    }
+
+    @objc private func toggleDirection() {
+        settings.direction = settings.direction == .toNew ? .toOld : .toNew
+    }
+
+    @objc private func checkUpdates() {
+        if case .updateAvailable = updateChecker.status {
+            updateChecker.openLatestRelease()
+        } else {
+            updateChecker.check()
+        }
+        refreshMenuTitles()
+    }
+
     private func saveActivePreference() {
         defaults.set(isActive, forKey: activePreference)
         refreshAccessibility()
@@ -146,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshIndicator() {
         let active = keyboard.isRunning && isActive
-        let title = active ? "O‘Z" : "EN"
+        let title = active ? (settings.direction == .toNew ? "O‘Z" : "O'") : "EN"
         statusItem.button?.attributedTitle = NSAttributedString(
             string: title,
             attributes: active ? [:] : [.foregroundColor: NSColor.secondaryLabelColor]
@@ -154,12 +259,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let excluded = settings.groups(
             for: NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         ).isEmpty
-        let status = active ? "Active" : (excluded ? "Paused for this app" :
-            (isActive ? "Keyboard access unavailable" : "Paused"))
-        statusItem.button?.toolTip = "Uzbek Auto Converter — \(status)"
-        statusItem.button?.setAccessibilityLabel("Uzbek Auto Converter, \(status)")
-        toggleItem.title = isActive ? "Pause (\(settings.shortcut.title))"
-            : "Activate (\(settings.shortcut.title))"
+        let status = active
+            ? settings.tr("Faol", "Active")
+            : (excluded
+                ? settings.tr("Bu ilovada pauzada", "Paused for this app")
+                : (isActive
+                    ? settings.tr("Klaviatura ruxsati mavjud emas", "Keyboard access unavailable")
+                    : settings.tr("Pauzada", "Paused")))
+        statusItem.button?.toolTip = "ÖzHarf — \(status)"
+        statusItem.button?.setAccessibilityLabel("ÖzHarf, \(status)")
+        toggleItem.title = isActive
+            ? settings.tr("Pauza (\(settings.shortcut.title))", "Pause (\(settings.shortcut.title))")
+            : settings.tr("Yoqish (\(settings.shortcut.title))", "Activate (\(settings.shortcut.title))")
+        refreshMenuTitles()
     }
 
     private func refreshAccessibility() {
@@ -172,8 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         lastKnownTrusted = trusted
         let frontmostBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        syncKeyboardSettings()
         let activeGroups = settings.groups(for: frontmostBundle)
-        keyboard.enabledGroups = activeGroups
         let allowedApp = frontmostBundle != Bundle.main.bundleIdentifier &&
             !activeGroups.isEmpty
         if trusted && Date() >= trustReadyAt && isActive && allowedApp {
@@ -183,11 +295,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         accessibilityItem.title = trusted
             ? (Date() < trustReadyAt
-                ? "Accessibility: Granted, starting…"
+                ? settings.tr("Accessibility: Ruxsat berildi, ishga tushmoqda…", "Accessibility: Granted, starting…")
                 : (isActive && allowedApp && !keyboard.isRunning
-                    ? "Accessibility: Granted, keyboard tap unavailable"
-                    : "Accessibility: Granted"))
-            : "Accessibility: Permission required…"
+                    ? settings.tr("Accessibility: Ruxsat berildi, klaviatura tap mavjud emas", "Accessibility: Granted, keyboard tap unavailable")
+                    : settings.tr("Accessibility: Ruxsat berilgan", "Accessibility: Granted")))
+            : settings.tr("Accessibility: Ruxsat kerak…", "Accessibility: Permission required…")
         if trusted {
             permissionTimer?.invalidate()
             permissionTimer = nil
@@ -197,10 +309,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func showAccessibilityAlert() {
         let alert = NSAlert()
-        alert.messageText = "Allow Accessibility access"
-        alert.informativeText = "Uzbek Auto Converter uses Accessibility to replace Uzbek letter pairs as you type."
-        alert.addButton(withTitle: "Open System Settings")
-        alert.addButton(withTitle: "Later")
+        alert.messageText = settings.tr("Accessibility ruxsatini bering", "Allow Accessibility access")
+        alert.informativeText = settings.tr(
+            "ÖzHarf yozayotganda harflarni almashtirish uchun Accessibility ruxsatidan foydalanadi.",
+            "ÖzHarf uses Accessibility to replace Uzbek letter pairs as you type."
+        )
+        alert.addButton(withTitle: settings.tr("Sozlamalarni ochish", "Open System Settings"))
+        alert.addButton(withTitle: settings.tr("Keyinroq", "Later"))
         activateForAlert()
         if alert.runModal() == .alertFirstButtonReturn {
             openAccessibilitySettings()
@@ -229,7 +344,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshLoginItem() {
-        loginItem.title = "Launch at Login"
+        loginItem.title = settings.tr("Tizim bilan ishga tushish", "Launch at Login")
         loginItem.isEnabled = true
         loginItem.toolTip = nil
         switch SMAppService.mainApp.status {
@@ -237,14 +352,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             loginItem.state = .on
         case .requiresApproval:
             loginItem.state = .mixed
-            loginItem.title = "Launch at Login (Approval Required)"
-            loginItem.toolTip = "Approve in System Settings → General → Login Items."
+            loginItem.title = settings.tr("Tizim bilan ishga tushish (Tasdiq kerak)", "Launch at Login (Approval Required)")
+            loginItem.toolTip = "System Settings → General → Login Items"
         case .notRegistered:
             loginItem.state = .off
         default:
             loginItem.state = .off
             loginItem.isEnabled = false
-            loginItem.toolTip = "Launch at Login is unavailable for this app bundle."
+            loginItem.toolTip = settings.tr("Bu ilova paketi uchun mavjud emas.", "Launch at Login is unavailable for this app bundle.")
         }
     }
 
@@ -279,17 +394,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if settingsWindow == nil {
             let view = SettingsView(
                 model: settings,
+                updateChecker: updateChecker,
                 currentShortcut: { [weak self] newShortcut in
                     self?.setShortcut(newShortcut) ?? false
                 },
                 openAccessibility: { [weak self] in self?.openAccessibilitySettings() }
             )
             let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 470, height: 620),
+                contentRect: NSRect(x: 0, y: 0, width: 470, height: 640),
                 styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                 backing: .buffered, defer: false
             )
-            window.title = "Uzbek Auto Converter Settings"
+            window.title = "ÖzHarf Settings"
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
             window.titlebarSeparatorStyle = .none
@@ -329,7 +445,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func setShortcut(_ newShortcut: Shortcut) -> Bool {
         guard registerHotkey(newShortcut) else {
-            settings.errorMessage = "Bu qisqa tugma band. Boshqasini tanlang."
+            settings.errorMessage = settings.tr(
+                "Bu qisqa tugma band. Boshqasini tanlang.",
+                "This shortcut is already in use. Choose another one."
+            )
             return false
         }
         settings.shortcut = newShortcut
@@ -341,7 +460,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc fileprivate func convertSelection() {
         guard isActive, AXIsProcessTrusted() else { return }
         let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        selectionConverter.convertSelectedText(groups: settings.groups(for: bundleID))
+        selectionConverter.convertSelectedText(
+            groups: settings.groups(for: bundleID),
+            direction: settings.direction,
+            smartBypass: settings.smartBypass,
+            exceptions: Set(settings.exceptions)
+        )
+    }
+
+    @objc fileprivate func convertSelectionReverse() {
+        guard isActive, AXIsProcessTrusted() else { return }
+        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let reverse: ConversionDirection = settings.direction == .toNew ? .toOld : .toNew
+        selectionConverter.convertSelectedText(
+            groups: settings.groups(for: bundleID),
+            direction: reverse,
+            smartBypass: settings.smartBypass,
+            exceptions: Set(settings.exceptions)
+        )
     }
 
     @objc fileprivate func skipNextWord() {
@@ -353,11 +489,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let modifiers = UInt32(controlKey | optionKey)
         let selectionID = EventHotKeyID(signature: 0x555A_424B, id: 2)
         let bypassID = EventHotKeyID(signature: 0x555A_424B, id: 3)
+        let reverseID = EventHotKeyID(signature: 0x555A_424B, id: 4)
         _ = RegisterEventHotKey(
             UInt32(kVK_ANSI_Y), modifiers, selectionID, target, 0, &selectionHotkey
         )
         _ = RegisterEventHotKey(
             UInt32(kVK_ANSI_B), modifiers, bypassID, target, 0, &bypassHotkey
+        )
+        _ = RegisterEventHotKey(
+            UInt32(kVK_ANSI_Y), modifiers | UInt32(shiftKey), reverseID, target, 0, &reverseSelectionHotkey
         )
     }
 
@@ -371,7 +511,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             GetApplicationEventTarget(), hotkeyCallback, 1, &eventType, context, &hotkeyHandler
         )
         guard handlerStatus == noErr else {
-            settings.errorMessage = "Global hotkey ro‘yxatdan o‘tmadi."
+            settings.errorMessage = settings.tr(
+                "Global hotkey ro‘yxatdan o‘tmadi.",
+                "Failed to register global hotkey."
+            )
             return
         }
     }

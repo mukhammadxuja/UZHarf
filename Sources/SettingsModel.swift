@@ -1,6 +1,33 @@
 import AppKit
 import Carbon.HIToolbox
 
+enum AppLanguage: String, CaseIterable, Identifiable, Codable {
+    case uzbek = "uz"
+    case english = "en"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .uzbek: return "O‘zbek"
+        case .english: return "English"
+        }
+    }
+}
+
+struct AppPreset: Identifiable {
+    let bundleID: String
+    let name: String
+    let icon: String
+    var id: String { bundleID }
+
+    static let common: [AppPreset] = [
+        AppPreset(bundleID: "com.apple.Terminal", name: "Terminal", icon: "terminal"),
+        AppPreset(bundleID: "com.googlecode.iterm2", name: "iTerm2", icon: "terminal.fill"),
+        AppPreset(bundleID: "com.microsoft.VSCode", name: "VS Code", icon: "chevron.left.forwardslash.chevron.right"),
+        AppPreset(bundleID: "com.apple.dt.Xcode", name: "Xcode", icon: "hammer"),
+    ]
+}
+
 struct AppRule: Codable, Identifiable {
     let bundleID: String
     var name: String
@@ -72,6 +99,36 @@ final class SettingsModel: ObservableObject {
     @Published var shortcut: Shortcut {
         didSet { save(shortcut, key: "shortcut") }
     }
+    @Published var direction: ConversionDirection {
+        didSet {
+            UserDefaults.standard.set(direction.rawValue, forKey: "direction")
+            onChange?()
+        }
+    }
+    @Published var smartBypass: Bool {
+        didSet {
+            UserDefaults.standard.set(smartBypass, forKey: "smartBypass")
+            onChange?()
+        }
+    }
+    @Published var exceptions: [String] {
+        didSet {
+            UserDefaults.standard.set(exceptions, forKey: "exceptions")
+            onChange?()
+        }
+    }
+    @Published var autoConvertPaste: Bool {
+        didSet {
+            UserDefaults.standard.set(autoConvertPaste, forKey: "autoConvertPaste")
+            onChange?()
+        }
+    }
+    @Published var language: AppLanguage {
+        didSet {
+            UserDefaults.standard.set(language.rawValue, forKey: "language")
+            onChange?()
+        }
+    }
     @Published var errorMessage: String?
     var onChange: (() -> Void)?
 
@@ -84,17 +141,62 @@ final class SettingsModel: ObservableObject {
             enabledGroups = Set(RuleGroup.allCases)
         }
         shortcut = Self.load(Shortcut.self, key: "shortcut") ?? .standard
+        direction = defaults.string(forKey: "direction").flatMap(ConversionDirection.init(rawValue:)) ?? .toNew
+        smartBypass = defaults.object(forKey: "smartBypass") as? Bool ?? true
+        exceptions = defaults.stringArray(forKey: "exceptions") ?? ReplacementEngine.defaultExceptions
+        autoConvertPaste = defaults.bool(forKey: "autoConvertPaste")
+        language = defaults.string(forKey: "language").flatMap(AppLanguage.init(rawValue:)) ?? .uzbek
+    }
+
+    var isUzbek: Bool { language == .uzbek }
+
+    func tr(_ uz: String, _ en: String) -> String {
+        language == .uzbek ? uz : en
     }
 
     func addApplication(_ url: URL) {
         guard let bundle = Bundle(url: url),
               let bundleID = bundle.bundleIdentifier else {
-            errorMessage = "Tanlangan fayl macOS ilovasi emas."
+            errorMessage = tr("Tanlangan fayl macOS ilovasi emas.", "Selected file is not a macOS app.")
             return
         }
         guard !appRules.contains(where: { $0.bundleID == bundleID }) else { return }
         let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
         appRules.append(AppRule(bundleID: bundleID, name: name, enabled: false, enabledGroups: nil))
+    }
+
+    func addPreset(_ preset: AppPreset) {
+        if let index = appRules.firstIndex(where: { $0.bundleID == preset.bundleID }) {
+            appRules[index].enabled = false
+            return
+        }
+        appRules.append(AppRule(bundleID: preset.bundleID, name: preset.name, enabled: false, enabledGroups: nil))
+    }
+
+    func toggleApp(bundleID: String, name: String) {
+        if let index = appRules.firstIndex(where: { $0.bundleID == bundleID }) {
+            appRules[index].enabled.toggle()
+        } else {
+            appRules.append(AppRule(bundleID: bundleID, name: name, enabled: false, enabledGroups: nil))
+        }
+    }
+
+    func isAppPaused(_ bundleID: String?) -> Bool {
+        guard let bundleID,
+              let rule = appRules.first(where: { $0.bundleID == bundleID }) else {
+            return false
+        }
+        return !rule.enabled
+    }
+
+    func addException(_ raw: String) {
+        let word = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !word.isEmpty, !exceptions.contains(word) else { return }
+        exceptions.append(word)
+    }
+
+    func removeException(_ word: String) {
+        exceptions.removeAll { $0 == word }
     }
 
     func groups(for bundleID: String?) -> Set<RuleGroup> {

@@ -16,6 +16,7 @@
 		A10000000000000000000011 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* AppIcon.icns */; };
 		A10000000000000000000012 /* logo.png in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* logo.png */; };
 		A10000000000000000000013 /* SelectionConverter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* SelectionConverter.swift */; };
+		A10000000000000000000014 /* UpdateChecker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* UpdateChecker.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -31,6 +32,7 @@
 		A20000000000000000000011 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Resources/AppIcon.icns; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000012 /* logo.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = logo.png; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000013 /* SelectionConverter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SelectionConverter.swift; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000014 /* UpdateChecker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/UpdateChecker.swift; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000007 /* UzbekAutoConverter.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = UzbekAutoConverter.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -56,6 +58,7 @@
 				A20000000000000000000009 /* SettingsModel.swift */,
 				A20000000000000000000010 /* SettingsView.swift */,
 				A20000000000000000000013 /* SelectionConverter.swift */,
+				A20000000000000000000014 /* UpdateChecker.swift */,
 			);
 			path = Sources;
 			sourceTree = "<group>";
@@ -137,6 +140,7 @@
 				A10000000000000000000009 /* SettingsModel.swift in Sources */,
 				A10000000000000000000010 /* SettingsView.swift in Sources */,
 				A10000000000000000000013 /* SelectionConverter.swift in Sources */,
+				A10000000000000000000014 /* UpdateChecker.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
